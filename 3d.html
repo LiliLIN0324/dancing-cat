@@ -1,0 +1,994 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>咪来舞一下 - 3D猫咪节奏游戏</title>
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+body { background:#0a0a1a; font-family:'Segoe UI','Microsoft YaHei',sans-serif; overflow:hidden; user-select:none; }
+#threeCanvas { display:block; position:fixed; top:0; left:0; }
+#uiCanvas { display:block; position:fixed; top:0; left:0; pointer-events:none; z-index:5; }
+.screen { position:fixed; top:0; left:0; width:100%; height:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; z-index:20; transition:opacity 0.4s; }
+.screen.hidden { opacity:0; pointer-events:none; }
+#startScreen { background:radial-gradient(ellipse at center, #1a1a3e 0%, #0a0a1a 70%); }
+#startScreen h1 { font-size:52px; color:#ff9f43; text-shadow:0 0 30px rgba(255,159,67,0.6), 0 0 60px rgba(255,159,67,0.3), 3px 3px 0 #e67e22; margin-bottom:6px; letter-spacing:6px; }
+#startScreen .subtitle { font-size:18px; color:#7f8fa6; margin-bottom:44px; letter-spacing:2px; }
+.start-btn { padding:18px 72px; font-size:24px; font-weight:bold; color:#fff; background:linear-gradient(135deg,#ff9f43,#ee5a24); border:none; border-radius:50px; cursor:pointer; transition:all 0.3s; box-shadow:0 4px 20px rgba(238,90,36,0.5); pointer-events:auto; letter-spacing:2px; }
+.start-btn:hover { transform:scale(1.08); box-shadow:0 6px 30px rgba(238,90,36,0.7); }
+.instructions { margin-top:32px; color:#8892b0; font-size:15px; line-height:2.2; text-align:center; }
+.instructions kbd { display:inline-block; padding:3px 12px; background:#2d3748; border:1px solid #4a5568; border-radius:6px; color:#ff9f43; font-weight:bold; margin:0 3px; font-size:16px; }
+#resultScreen { background:rgba(10,10,26,0.94); backdrop-filter:blur(10px); }
+#resultScreen h2 { font-size:38px; color:#ff9f43; margin-bottom:16px; letter-spacing:3px; }
+.result-stats { display:flex; gap:28px; margin-bottom:32px; flex-wrap:wrap; justify-content:center; }
+.stat-box { text-align:center; padding:18px 28px; background:rgba(255,255,255,0.06); border-radius:14px; border:1px solid rgba(255,255,255,0.1); min-width:100px; }
+.stat-box .label { font-size:13px; color:#8892b0; margin-bottom:6px; }
+.stat-box .value { font-size:30px; font-weight:bold; }
+.stat-box .value.perfect { color:#00e676; }
+.stat-box .value.great { color:#ffeb3b; }
+.stat-box .value.good { color:#42a5f5; }
+.stat-box .value.miss { color:#ef5350; }
+.stat-box .value.combo { color:#ff9f43; }
+.stat-box .value.acc { color:#ce93d8; }
+#resultScreen .grade { font-size:80px; font-weight:900; margin-bottom:8px; }
+#resultScreen .grade-label { font-size:16px; color:#8892b0; margin-bottom:20px; }
+</style>
+</head>
+<body>
+<canvas id="threeCanvas"></canvas>
+<canvas id="uiCanvas"></canvas>
+
+<div id="startScreen" class="screen">
+  <h1>咪来舞一下</h1>
+  <div class="subtitle">3D橘猫的炫舞舞台</div>
+  <button class="start-btn" id="startBtn">开始跳舞</button>
+  <div class="instructions">
+    <kbd>←</kbd> <kbd>↓</kbd> <kbd>↑</kbd> <kbd>→</kbd> 方向键跟随节奏<br>
+    猫咪踏步时按下对应方向键，越准分越高<br>
+    <kbd>Space</kbd> 开始 / 重新挑战
+  </div>
+</div>
+
+<div id="resultScreen" class="screen hidden">
+  <h2>舞蹈结束！</h2>
+  <div class="grade" id="gradeText">S</div>
+  <div class="grade-label" id="gradeLabel">完美</div>
+  <div class="result-stats">
+    <div class="stat-box"><div class="label">Perfect</div><div class="value perfect" id="rPerfect">0</div></div>
+    <div class="stat-box"><div class="label">Great</div><div class="value great" id="rGreat">0</div></div>
+    <div class="stat-box"><div class="label">Good</div><div class="value good" id="rGood">0</div></div>
+    <div class="stat-box"><div class="label">Miss</div><div class="value miss" id="rMiss">0</div></div>
+    <div class="stat-box"><div class="label">最高连击</div><div class="value combo" id="rCombo">0</div></div>
+    <div class="stat-box"><div class="label">准确率</div><div class="value acc" id="rAcc">0%</div></div>
+  </div>
+  <button class="start-btn" id="retryBtn">再来一次</button>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+// ========== 配置 ==========
+const CONFIG = {
+  lanes:4, laneWidth:80, laneGap:6,
+  noteSpeed:380, hitLineY:0,
+  hitWindow:{ perfect:55, great:110, good:170, miss:220 },
+  bpm:128, songDuration:50, fallStartY:-120,
+};
+const LANE_KEYS = ['ArrowLeft','ArrowDown','ArrowUp','ArrowRight'];
+const LANE_COLORS = ['#ff4757','#2ed573','#1e90ff','#ffa502'];
+const LANE_GLOW = ['rgba(255,71,87,0.6)','rgba(46,213,115,0.6)','rgba(30,144,255,0.6)','rgba(255,165,2,0.6)'];
+
+// ========== Three.js 场景 ==========
+let scene, camera, renderer, threeCanvas;
+let cat = null; // 3D猫咪模型
+let clock = new THREE.Clock();
+
+function initThree() {
+  threeCanvas = document.getElementById('threeCanvas');
+  scene = new THREE.Scene();
+  scene.fog = new THREE.Fog(0x0a0a1a, 8, 25);
+
+  camera = new THREE.PerspectiveCamera(45, window.innerWidth/window.innerHeight, 0.1, 100);
+  camera.position.set(0, 1.8, 5.5);
+  camera.lookAt(0, 0.9, 0);
+
+  renderer = new THREE.WebGLRenderer({ canvas:threeCanvas, antialias:true, alpha:true });
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+  // 光照
+  const ambient = new THREE.AmbientLight(0x4a4a6a, 0.5);
+  scene.add(ambient);
+
+  // 主聚光灯（暖色）
+  const spotLight = new THREE.SpotLight(0xffdc8a, 1.5, 20, Math.PI/4, 0.5, 1);
+  spotLight.position.set(0, 6, 3);
+  spotLight.target.position.set(0, 0, 0);
+  spotLight.castShadow = true;
+  spotLight.shadow.mapSize.width = 1024;
+  spotLight.shadow.mapSize.height = 1024;
+  spotLight.shadow.camera.near = 1;
+  spotLight.shadow.camera.far = 20;
+  scene.add(spotLight);
+  scene.add(spotLight.target);
+
+  // 补光（冷色）
+  const fillLight = new THREE.DirectionalLight(0x6080ff, 0.3);
+  fillLight.position.set(-3, 3, 2);
+  scene.add(fillLight);
+
+  // 背光（轮廓光）
+  const rimLight = new THREE.DirectionalLight(0xff9f43, 0.4);
+  rimLight.position.set(0, 2, -4);
+  scene.add(rimLight);
+
+  // 地板（木地板）
+  const floorGeo = new THREE.PlaneGeometry(20, 20);
+  const floorMat = new THREE.MeshStandardMaterial({ color:0x4a3020, roughness:0.8, metalness:0.1 });
+  const floor = new THREE.Mesh(floorGeo, floorMat);
+  floor.rotation.x = -Math.PI/2;
+  floor.position.y = 0;
+  floor.receiveShadow = true;
+  scene.add(floor);
+
+  // 舞池光圈
+  const ringGeo = new THREE.RingGeometry(1.2, 1.8, 32);
+  const ringMat = new THREE.MeshBasicMaterial({ color:0xff9f43, transparent:true, opacity:0.15, side:THREE.DoubleSide });
+  const ring = new THREE.Mesh(ringGeo, ringMat);
+  ring.rotation.x = -Math.PI/2;
+  ring.position.y = 0.01;
+  scene.add(ring);
+
+  window.addEventListener('resize', onResize);
+}
+
+function onResize() {
+  camera.aspect = window.innerWidth/window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  CONFIG.hitLineY = window.innerHeight - 140;
+  const uiCanvas = document.getElementById('uiCanvas');
+  uiCanvas.width = window.innerWidth;
+  uiCanvas.height = window.innerHeight;
+}
+
+// ========== 程序化虎斑纹理 ==========
+function createTigerStripeTexture() {
+  const c = document.createElement('canvas');
+  c.width = 512; c.height = 512;
+  const ctx = c.getContext('2d');
+  // 底色 - 暖橘色
+  ctx.fillStyle = '#f5a623';
+  ctx.fillRect(0, 0, 512, 512);
+  // 深色虎斑条纹 - 更粗更深
+  ctx.strokeStyle = '#b8651a';
+  ctx.lineWidth = 14;
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 35; i++) {
+    const x = Math.random() * 512;
+    const y = Math.random() * 512;
+    const len = 40 + Math.random() * 80;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.quadraticCurveTo(x + (Math.random()-0.5)*25, y + len*0.3, x + (Math.random()-0.5)*15, y + len);
+    ctx.stroke();
+  }
+  // 中等条纹
+  ctx.strokeStyle = '#a05010';
+  ctx.lineWidth = 8;
+  for (let i = 0; i < 60; i++) {
+    const x = Math.random() * 512;
+    const y = Math.random() * 512;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + (Math.random()-0.5)*35, y + 15 + Math.random()*25);
+    ctx.stroke();
+  }
+  // 额头M形纹
+  ctx.strokeStyle = '#8a4008';
+  ctx.lineWidth = 10;
+  ctx.beginPath();
+  ctx.moveTo(256, 30);
+  ctx.lineTo(220, 80);
+  ctx.lineTo(256, 60);
+  ctx.lineTo(292, 80);
+  ctx.lineTo(256, 30);
+  ctx.stroke();
+  const tex = new THREE.CanvasTexture(c);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+function createWhiteTexture() {
+  const c = document.createElement('canvas');
+  c.width = 128; c.height = 128;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, 128, 128);
+  return new THREE.CanvasTexture(c);
+}
+
+// ========== 3D猫咪模型 ==========
+function createCat() {
+  const root = new THREE.Group();
+  root.position.y = 0;
+
+  const tigerTex = createTigerStripeTexture();
+  const whiteTex = createWhiteTexture();
+  const orangeMat = new THREE.MeshStandardMaterial({ map:tigerTex, color:0xffffff, roughness:0.65, metalness:0.05 });
+  const whiteMat = new THREE.MeshStandardMaterial({ map:whiteTex, color:0xfffff0, roughness:0.65, metalness:0.05 });
+  const pinkMat = new THREE.MeshStandardMaterial({ color:0xffb3ba, roughness:0.6 });
+  const noseMat = new THREE.MeshStandardMaterial({ color:0xff8a80, roughness:0.5 });
+  const eyeMat = new THREE.MeshStandardMaterial({ color:0x1a1a1a, roughness:0.05, metalness:0.4 });
+  const highlightMat = new THREE.MeshBasicMaterial({ color:0xffffff });
+
+  // === 身体（短圆敦实，接近正方形轮廓）===
+  const bodyGroup = new THREE.Group();
+  bodyGroup.position.y = 0.65;
+  root.add(bodyGroup);
+
+  // 身体主体 - 短宽圆球，更接近正方形
+  const bodyGeo = new THREE.SphereGeometry(0.52, 32, 24);
+  bodyGeo.scale(1.15, 0.95, 1.05);
+  const body = new THREE.Mesh(bodyGeo, orangeMat);
+  body.castShadow = true;
+  bodyGroup.add(body);
+
+  // 白围脖 - 大面积突出覆盖前胸，像围兜，从身体前方突出
+  const neckGeo = new THREE.SphereGeometry(0.45, 24, 16);
+  neckGeo.scale(0.95, 0.85, 0.7);
+  const neck = new THREE.Mesh(neckGeo, whiteMat);
+  neck.position.set(0, -0.05, 0.35);
+  neck.castShadow = true;
+  bodyGroup.add(neck);
+
+  // === 头部（占全身52%，大圆脸）===
+  const headGroup = new THREE.Group();
+  headGroup.position.set(0, 0.5, 0.15);
+  bodyGroup.add(headGroup);
+
+  // 头部 - 大球体
+  const headGeo = new THREE.SphereGeometry(0.48, 32, 24);
+  headGeo.scale(1.0, 0.92, 0.95);
+  const head = new THREE.Mesh(headGeo, orangeMat);
+  head.castShadow = true;
+  headGroup.add(head);
+
+  // 白脸颊/嘴套
+  const cheekGeo = new THREE.SphereGeometry(0.32, 20, 16);
+  cheekGeo.scale(1.0, 0.75, 0.55);
+  const cheek = new THREE.Mesh(cheekGeo, whiteMat);
+  cheek.position.set(0, -0.12, 0.28);
+  headGroup.add(cheek);
+
+  // 耳朵 - 小巧但比之前略大，圆钝尖
+  const earGeo = new THREE.ConeGeometry(0.12, 0.17, 12);
+  const earL = new THREE.Mesh(earGeo, orangeMat);
+  earL.position.set(-0.3, 0.44, 0);
+  earL.rotation.z = 0.12;
+  earL.castShadow = true;
+  headGroup.add(earL);
+
+  const earR = earL.clone();
+  earR.position.x = 0.3;
+  earR.rotation.z = -0.12;
+  headGroup.add(earR);
+
+  // 耳朵内侧粉色
+  const innerEarGeo = new THREE.ConeGeometry(0.06, 0.09, 8);
+  const innerEarL = new THREE.Mesh(innerEarGeo, pinkMat);
+  innerEarL.position.set(-0.3, 0.42, 0.02);
+  innerEarL.rotation.z = 0.12;
+  headGroup.add(innerEarL);
+  const innerEarR = innerEarL.clone();
+  innerEarR.position.x = 0.3;
+  innerEarR.rotation.z = -0.12;
+  headGroup.add(innerEarR);
+
+  // 眼睛 - 超大圆形萌眼
+  const eyeGeo = new THREE.SphereGeometry(0.1, 20, 16);
+  const eyeL = new THREE.Mesh(eyeGeo, eyeMat);
+  eyeL.position.set(-0.18, 0.03, 0.4);
+  headGroup.add(eyeL);
+  const eyeR = eyeL.clone();
+  eyeR.position.x = 0.18;
+  headGroup.add(eyeR);
+
+  // 眼睛高光
+  const hlGeo = new THREE.SphereGeometry(0.035, 12, 8);
+  const hlL = new THREE.Mesh(hlGeo, highlightMat);
+  hlL.position.set(-0.15, 0.06, 0.46);
+  headGroup.add(hlL);
+  const hlR = hlL.clone();
+  hlR.position.x = 0.21;
+  headGroup.add(hlR);
+
+  // 鼻子 - 小粉三角
+  const noseGeo = new THREE.SphereGeometry(0.06, 12, 8);
+  noseGeo.scale(1.0, 0.7, 0.8);
+  const nose = new THREE.Mesh(noseGeo, noseMat);
+  nose.position.set(0, -0.1, 0.45);
+  headGroup.add(nose);
+
+  // 胡须
+  const whiskerMat = new THREE.LineBasicMaterial({ color:0xffffff, transparent:true, opacity:0.5 });
+  for (let side = -1; side <= 1; side += 2) {
+    for (let i = 0; i < 3; i++) {
+      const points = [
+        new THREE.Vector3(side * 0.15, -0.08, 0.42),
+        new THREE.Vector3(side * 0.38, -0.08 + (i-1)*0.04, 0.35),
+      ];
+      const geo = new THREE.BufferGeometry().setFromPoints(points);
+      headGroup.add(new THREE.Line(geo, whiskerMat));
+    }
+  }
+
+  // === 四肢（极短，前爪从身体下方两侧伸出，可见白手套）===
+  function createLeg(x, z, isFront) {
+    const legGroup = new THREE.Group();
+    // 腿从身体底部伸出，稍微靠前和两侧
+    legGroup.position.set(x, -0.35, z);
+    bodyGroup.add(legGroup);
+
+    // 极短的腿
+    const upperGeo = new THREE.CylinderGeometry(0.09, 0.08, 0.15, 12);
+    const upper = new THREE.Mesh(upperGeo, orangeMat);
+    upper.position.y = -0.075;
+    upper.castShadow = true;
+    legGroup.add(upper);
+
+    // 白爪 - 圆钝团状，明显可见
+    const pawGeo = new THREE.SphereGeometry(0.12, 16, 12);
+    pawGeo.scale(1.0, 0.6, 1.2);
+    const paw = new THREE.Mesh(pawGeo, whiteMat);
+    paw.position.set(0, -0.18, 0.03);
+    paw.castShadow = true;
+    legGroup.add(paw);
+
+    return legGroup;
+  }
+
+  const frontLegL = createLeg(-0.28, 0.25, true);
+  const frontLegR = createLeg(0.28, 0.25, true);
+  const backLegL = createLeg(-0.3, -0.15, false);
+  const backLegR = createLeg(0.3, -0.15, false);
+
+  // === 尾巴（短粗，不明显）===
+  const tailGroup = new THREE.Group();
+  tailGroup.position.set(0, 0.05, -0.45);
+  bodyGroup.add(tailGroup);
+
+  const tailSegs = [];
+  let parent = tailGroup;
+  for (let i = 0; i < 4; i++) {
+    const segGroup = new THREE.Group();
+    if (i > 0) {
+      parent.add(segGroup);
+      segGroup.position.y = 0.08;
+    } else {
+      tailGroup.add(segGroup);
+    }
+    const radius = 0.06 * (1 - i * 0.15);
+    const tailGeo = new THREE.SphereGeometry(radius, 10, 8);
+    tailGeo.scale(0.8, 1.3, 0.8);
+    const seg = new THREE.Mesh(tailGeo, i < 3 ? orangeMat : whiteMat);
+    seg.position.y = 0.06;
+    seg.castShadow = true;
+    segGroup.add(seg);
+    tailSegs.push(segGroup);
+    parent = segGroup;
+  }
+
+  // 保存引用用于动画
+  root.userData = {
+    bodyGroup, headGroup, earL, earR,
+    frontLegL, frontLegR, backLegL, backLegR,
+    tailSegs, eyeL, eyeR, hlL, hlR,
+    nose, cheek,
+    bounce:0, lean:0, tailPhase:0, earPhase:0,
+    blinkTimer:2, blinkAmount:0,
+    danceMove:'idle', danceTimer:0,
+    spinAngle:0, stepOffset:0, stepTarget:0,
+    happy:0, idleBob:0,
+    swayPhase:0,
+  };
+
+  scene.add(root);
+  return root;
+}
+
+// 猫咪动画更新
+function updateCat(dt) {
+  if (!cat) return;
+  const d = cat.userData;
+  d.danceTimer -= dt;
+  if (d.danceTimer <= 0) d.danceMove = 'idle';
+
+  // 弹跳衰减（小幅）
+  d.bounce *= 0.85;
+  d.lean *= 0.82;
+  d.tailPhase += dt * 4;
+  d.earPhase *= 0.88;
+  d.happy *= 0.93;
+  d.idleBob += dt * 3;
+  d.swayPhase += dt * 4;
+
+  // 整体摇摆（视频中的左右轻晃）
+  const swayAmount = d.danceMove === 'idle' ? 0.04 : 0.08;
+  const sway = Math.sin(d.swayPhase) * swayAmount;
+  cat.rotation.z = sway + d.lean * 0.8;
+
+  // 身体上下微浮
+  const bobY = Math.sin(d.idleBob) * 0.02;
+  cat.position.y = d.bounce * 0.3 + bobY;
+
+  // 身体倾斜
+  d.bodyGroup.rotation.z = d.lean * 0.5;
+
+  // 踏步偏移（小幅左右移动）
+  d.stepOffset += (d.stepTarget - d.stepOffset) * 0.15;
+  d.bodyGroup.position.x = d.stepOffset * 0.3;
+
+  // 头部摇摆（跟随身体轻微摇摆）
+  d.headGroup.rotation.z = sway * 0.6 + d.lean * 0.6;
+  d.headGroup.rotation.y = Math.sin(d.swayPhase * 0.5) * 0.03;
+
+  // 耳朵抖动
+  const earOff = Math.sin(d.earPhase * 12) * 0.08;
+  d.earL.rotation.x = earOff;
+  d.earR.rotation.x = -earOff;
+
+  // 尾巴摆动
+  for (let i = 0; i < d.tailSegs.length; i++) {
+    const wave = Math.sin(d.tailPhase - i * 0.4) * 0.12 * (i + 1) / d.tailSegs.length;
+    d.tailSegs[i].rotation.z = wave;
+    d.tailSegs[i].rotation.x = Math.cos(d.tailPhase - i * 0.3) * 0.04;
+  }
+
+  // 腿部动画 - 小幅踮脚踏步
+  const stepCycle = Math.sin(d.swayPhase * 2) * 0.04;
+  d.frontLegL.rotation.x = stepCycle;
+  d.frontLegR.rotation.x = -stepCycle;
+  d.backLegL.rotation.x = -stepCycle * 0.5;
+  d.backLegR.rotation.x = stepCycle * 0.5;
+
+  // 方向姿态动画
+  if (d.danceMove === 'up') {
+    // 上：身体正立上弹，双爪抬起
+    d.frontLegL.rotation.x = -0.35;
+    d.frontLegR.rotation.x = -0.35;
+    d.backLegL.rotation.x = 0.15;
+    d.backLegR.rotation.x = 0.15;
+  } else if (d.danceMove === 'down') {
+    // 下：身体下沉压低，双爪收拢踩地
+    d.frontLegL.rotation.x = 0.4;
+    d.frontLegR.rotation.x = 0.4;
+    d.backLegL.rotation.x = 0.3;
+    d.backLegR.rotation.x = 0.3;
+  } else if (d.danceMove === 'left') {
+    // 左：身体左倾，双爪偏左
+    d.frontLegL.rotation.x = -0.25;
+    d.frontLegR.rotation.x = -0.15;
+    d.backLegL.rotation.x = 0.15;
+    d.backLegR.rotation.x = 0.05;
+  } else if (d.danceMove === 'right') {
+    // 右：身体右倾，单爪偏右
+    d.frontLegR.rotation.x = -0.25;
+    d.frontLegL.rotation.x = -0.1;
+    d.backLegR.rotation.x = 0.15;
+    d.backLegL.rotation.x = 0.05;
+  }
+
+  // 眨眼
+  d.blinkTimer -= dt;
+  if (d.blinkTimer <= 0) {
+    d.blinkAmount = 1;
+    d.blinkTimer = 2 + Math.random() * 3;
+  }
+  d.blinkAmount = Math.max(0, d.blinkAmount - dt * 5);
+  const eyeScale = 1 - d.blinkAmount * 0.9;
+  d.eyeL.scale.y = eyeScale;
+  d.eyeR.scale.y = eyeScale;
+  d.hlL.scale.y = eyeScale;
+  d.hlR.scale.y = eyeScale;
+
+  // 开心时鼻子微动
+  d.nose.position.y = -0.1 + Math.sin(d.tailPhase * 2) * 0.005;
+}
+
+function catDoMove(move) {
+  if (!cat) return;
+  const d = cat.userData;
+  d.danceMove = move;
+  d.danceTimer = 0.5;
+  d.earPhase = 1;
+  d.happy = 1;
+  switch(move) {
+    case 'up':    d.bounce = 0.25; d.lean = 0; d.stepTarget = 0; break;      // 上弹
+    case 'down':  d.bounce = -0.15; d.lean = 0; d.stepTarget = 0; break;    // 下沉
+    case 'left':  d.lean = -0.2; d.stepTarget = -0.15; break;                // 左倾
+    case 'right': d.lean = 0.2; d.stepTarget = 0.15; break;                  // 右倾
+    case 'idle':  d.stepTarget = 0; break;
+  }
+  setTimeout(() => { if (cat && cat.userData.danceMove === move) cat.userData.stepTarget = 0; }, 200);
+}
+
+// ========== 游戏状态 ==========
+let gameState = 'menu';
+let notes = [], particles = [], hitEffects = [], laneFlash = [0,0,0,0];
+let score = 0, combo = 0, maxCombo = 0;
+let stats = { perfect:0, great:0, good:0, miss:0 };
+let songTime = 0, screenShake = 0, comboPulse = 0;
+
+// ========== 音频 ==========
+let audioCtx = null, musicStartTime = 0, musicTimer = null, beatCount = 0;
+function initAudio() {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+}
+function playKick(t, freq=150) {
+  if (!audioCtx) return;
+  const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
+  osc.frequency.setValueAtTime(freq, t);
+  osc.frequency.exponentialRampToValueAtTime(40, t+0.1);
+  gain.gain.setValueAtTime(0.25, t);
+  gain.gain.exponentialRampToValueAtTime(0.001, t+0.15);
+  osc.connect(gain); gain.connect(audioCtx.destination);
+  osc.start(t); osc.stop(t+0.15);
+}
+function playHat(t) {
+  if (!audioCtx) return;
+  const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
+  osc.type = 'square'; osc.frequency.setValueAtTime(8000, t);
+  gain.gain.setValueAtTime(0.04, t);
+  gain.gain.exponentialRampToValueAtTime(0.001, t+0.03);
+  osc.connect(gain); gain.connect(audioCtx.destination);
+  osc.start(t); osc.stop(t+0.03);
+}
+function playBass(t, note) {
+  if (!audioCtx) return;
+  const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
+  osc.type = 'triangle'; osc.frequency.setValueAtTime(note, t);
+  gain.gain.setValueAtTime(0.08, t);
+  gain.gain.exponentialRampToValueAtTime(0.001, t+0.3);
+  osc.connect(gain); gain.connect(audioCtx.destination);
+  osc.start(t); osc.stop(t+0.3);
+}
+function playHit(quality) {
+  if (!audioCtx) return;
+  const now = audioCtx.currentTime;
+  const freqs = { perfect:988, great:740, good:523 };
+  const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
+  osc.type = 'sine';
+  osc.frequency.setValueAtTime(freqs[quality]||440, now);
+  osc.frequency.exponentialRampToValueAtTime((freqs[quality]||440)*1.8, now+0.06);
+  gain.gain.setValueAtTime(0.12, now);
+  gain.gain.exponentialRampToValueAtTime(0.001, now+0.12);
+  osc.connect(gain); gain.connect(audioCtx.destination);
+  osc.start(now); osc.stop(now+0.12);
+}
+function playMiss() {
+  if (!audioCtx) return;
+  const now = audioCtx.currentTime;
+  const osc = audioCtx.createOscillator(), gain = audioCtx.createGain();
+  osc.type = 'sawtooth';
+  osc.frequency.setValueAtTime(180, now);
+  osc.frequency.exponentialRampToValueAtTime(60, now+0.2);
+  gain.gain.setValueAtTime(0.08, now);
+  gain.gain.exponentialRampToValueAtTime(0.001, now+0.2);
+  osc.connect(gain); gain.connect(audioCtx.destination);
+  osc.start(now); osc.stop(now+0.2);
+}
+const bassLine = [110,110,146.83,110,130.81,110,146.83,164.81];
+function startMusic() {
+  beatCount = 0;
+  const beatDur = 60 / CONFIG.bpm;
+  musicStartTime = audioCtx.currentTime;
+  function tick() {
+    if (gameState !== 'playing') return;
+    const t = audioCtx.currentTime;
+    playKick(t, beatCount%4===0 ? 100 : 140);
+    if (beatCount%2===1) playHat(t);
+    if (beatCount%4===0) playBass(t, bassLine[Math.floor(beatCount/4)%bassLine.length]);
+    beatCount++;
+    musicTimer = setTimeout(tick, beatDur*1000);
+  }
+  tick();
+}
+function stopMusic() { if (musicTimer) { clearTimeout(musicTimer); musicTimer = null; } }
+
+// ========== 音符生成 ==========
+function generateNotes() {
+  notes = [];
+  const beatDur = 60 / CONFIG.bpm;
+  const totalBeats = Math.floor(CONFIG.songDuration / beatDur);
+  let beat = 4;
+  while (beat < totalBeats - 4) {
+    const numNotes = Math.random() < 0.25 ? 2 : 1;
+    const lanes = [];
+    while (lanes.length < numNotes) {
+      const lane = Math.floor(Math.random()*4);
+      if (!lanes.includes(lane)) lanes.push(lane);
+    }
+    for (const lane of lanes) {
+      notes.push({
+        lane, time: beat*beatDur,
+        spawnTime: beat*beatDur - (CONFIG.hitLineY - CONFIG.fallStartY)/CONFIG.noteSpeed,
+        hit:false, missed:false, y:CONFIG.fallStartY,
+      });
+    }
+    const progress = beat/totalBeats;
+    let interval;
+    if (progress < 0.25) interval = 2;
+    else if (progress < 0.55) interval = 1;
+    else if (progress < 0.8) interval = 0.5;
+    else interval = 1;
+    beat += interval;
+  }
+}
+
+// ========== UI Canvas (2D叠加) ==========
+const uiCanvas = document.getElementById('uiCanvas');
+const uiCtx = uiCanvas.getContext('2d');
+function resizeUI() {
+  uiCanvas.width = window.innerWidth;
+  uiCanvas.height = window.innerHeight;
+  CONFIG.hitLineY = window.innerHeight - 140;
+}
+resizeUI();
+window.addEventListener('resize', resizeUI);
+
+function getLaneX(lane) {
+  const totalW = CONFIG.lanes*CONFIG.laneWidth + (CONFIG.lanes-1)*CONFIG.laneGap;
+  const startX = (window.innerWidth - totalW)/2;
+  return startX + lane*(CONFIG.laneWidth+CONFIG.laneGap) + CONFIG.laneWidth/2;
+}
+
+function hexToRgb(hex) {
+  const r=parseInt(hex.slice(1,3),16), g=parseInt(hex.slice(3,5),16), b=parseInt(hex.slice(5,7),16);
+  return `${r},${g},${b}`;
+}
+
+function drawArrowShape(ctx, x, y, size, color, glow, lane) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.shadowColor = glow;
+  ctx.shadowBlur = 12;
+  ctx.fillStyle = color;
+  ctx.strokeStyle = 'rgba(255,255,255,0.4)';
+  ctx.lineWidth = 1.5;
+  const s = size;
+  const shapes = [
+    [[-s*0.5,0],[-s*0.2,-s*0.35],[s*0.3,-s*0.35],[s*0.3,-s*0.18],[s*0.5,-s*0.18],[s*0.5,s*0.18],[s*0.3,s*0.18],[s*0.3,s*0.35],[-s*0.2,s*0.35]],
+    [[0,s*0.5],[-s*0.35,s*0.2],[-s*0.18,s*0.2],[-s*0.18,-s*0.3],[s*0.18,-s*0.3],[s*0.18,s*0.2],[s*0.35,s*0.2]],
+    [[0,-s*0.5],[-s*0.35,-s*0.2],[-s*0.18,-s*0.2],[-s*0.18,s*0.3],[s*0.18,s*0.3],[s*0.18,-s*0.2],[s*0.35,-s*0.2]],
+    [[s*0.5,0],[s*0.2,-s*0.35],[-s*0.3,-s*0.35],[-s*0.3,-s*0.18],[-s*0.5,-s*0.18],[-s*0.5,s*0.18],[-s*0.3,s*0.18],[-s*0.3,s*0.35],[s*0.2,s*0.35]],
+  ];
+  const shape = shapes[lane||0];
+  ctx.beginPath();
+  ctx.moveTo(shape[0][0], shape[0][1]);
+  for (let j=1; j<shape.length; j++) ctx.lineTo(shape[j][0], shape[j][1]);
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+}
+
+function renderUI() {
+  const W = uiCanvas.width, H = uiCanvas.height;
+  uiCtx.clearRect(0, 0, W, H);
+  if (gameState !== 'playing' && gameState !== 'result') return;
+
+  const totalW = CONFIG.lanes*CONFIG.laneWidth + (CONFIG.lanes-1)*CONFIG.laneGap;
+  const startX = (W - totalW)/2;
+
+  // 轨道
+  for (let i = 0; i < CONFIG.lanes; i++) {
+    const x = getLaneX(i) - CONFIG.laneWidth/2;
+    const grad = uiCtx.createLinearGradient(0, 0, 0, H);
+    grad.addColorStop(0, 'rgba(255,255,255,0.02)');
+    grad.addColorStop(0.7, 'rgba(255,255,255,0.05)');
+    grad.addColorStop(1, `rgba(${hexToRgb(LANE_COLORS[i])}, 0.08)`);
+    uiCtx.fillStyle = grad;
+    uiCtx.fillRect(x, 0, CONFIG.laneWidth, H);
+    uiCtx.strokeStyle = `rgba(${hexToRgb(LANE_COLORS[i])}, 0.15)`;
+    uiCtx.lineWidth = 1;
+    uiCtx.strokeRect(x, 0, CONFIG.laneWidth, H);
+    if (laneFlash[i] > 0) {
+      const fg = uiCtx.createLinearGradient(0, CONFIG.hitLineY-120, 0, CONFIG.hitLineY+60);
+      fg.addColorStop(0, 'rgba(255,255,255,0)');
+      fg.addColorStop(1, `rgba(${hexToRgb(LANE_COLORS[i])}, ${laneFlash[i]*0.35})`);
+      uiCtx.fillStyle = fg;
+      uiCtx.fillRect(x, CONFIG.hitLineY-120, CONFIG.laneWidth, 180);
+    }
+  }
+
+  // 音符
+  for (const note of notes) {
+    if (note.hit || note.missed) continue;
+    if (note.y < -60 || note.y > H+60) continue;
+    const x = getLaneX(note.lane), y = note.y;
+    const color = LANE_COLORS[note.lane];
+    const trailGrad = uiCtx.createLinearGradient(0, y-50, 0, y);
+    trailGrad.addColorStop(0, `rgba(${hexToRgb(color)}, 0)`);
+    trailGrad.addColorStop(1, `rgba(${hexToRgb(color)}, 0.25)`);
+    uiCtx.fillStyle = trailGrad;
+    uiCtx.fillRect(x-28, y-50, 56, 50);
+    drawArrowShape(uiCtx, x, y, 22, color, LANE_GLOW[note.lane], note.lane);
+    uiCtx.save();
+    uiCtx.globalAlpha = 0.3;
+    uiCtx.fillStyle = '#fff';
+    uiCtx.beginPath();
+    uiCtx.ellipse(x-5, y-8, 8, 4, 0, 0, Math.PI*2);
+    uiCtx.fill();
+    uiCtx.restore();
+  }
+
+  // 判定线
+  const y = CONFIG.hitLineY;
+  const lineGrad = uiCtx.createLinearGradient(startX, 0, startX+totalW, 0);
+  lineGrad.addColorStop(0, 'rgba(255,255,255,0.1)');
+  lineGrad.addColorStop(0.5, 'rgba(255,255,255,0.4)');
+  lineGrad.addColorStop(1, 'rgba(255,255,255,0.1)');
+  uiCtx.strokeStyle = lineGrad;
+  uiCtx.lineWidth = 2;
+  uiCtx.beginPath();
+  uiCtx.moveTo(startX, y); uiCtx.lineTo(startX+totalW, y);
+  uiCtx.stroke();
+
+  for (let i = 0; i < CONFIG.lanes; i++) {
+    const x = getLaneX(i);
+    const flash = laneFlash[i];
+    if (flash > 0) {
+      uiCtx.save();
+      uiCtx.shadowColor = LANE_COLORS[i];
+      uiCtx.shadowBlur = 20*flash;
+      uiCtx.strokeStyle = `rgba(${hexToRgb(LANE_COLORS[i])}, ${flash*0.6})`;
+      uiCtx.lineWidth = 2;
+      uiCtx.beginPath();
+      uiCtx.arc(x, y, 30+flash*8, 0, Math.PI*2);
+      uiCtx.stroke();
+      uiCtx.restore();
+    }
+    uiCtx.strokeStyle = `rgba(${hexToRgb(LANE_COLORS[i])}, ${0.5+flash*0.5})`;
+    uiCtx.lineWidth = 2.5;
+    uiCtx.beginPath();
+    uiCtx.arc(x, y, 26, 0, Math.PI*2);
+    uiCtx.stroke();
+    uiCtx.save();
+    uiCtx.globalAlpha = 0.25+flash*0.5;
+    drawArrowShape(uiCtx, x, y, 16, LANE_COLORS[i], LANE_GLOW[i], i);
+    uiCtx.restore();
+  }
+
+  // 粒子
+  for (const p of particles) {
+    uiCtx.save();
+    uiCtx.globalAlpha = p.alpha;
+    uiCtx.shadowColor = p.color;
+    uiCtx.shadowBlur = 8;
+    uiCtx.fillStyle = p.color;
+    uiCtx.beginPath();
+    uiCtx.arc(p.x, p.y, p.size, 0, Math.PI*2);
+    uiCtx.fill();
+    uiCtx.restore();
+  }
+
+  // 击中文字
+  for (const e of hitEffects) {
+    uiCtx.save();
+    uiCtx.globalAlpha = e.alpha;
+    uiCtx.fillStyle = e.color;
+    uiCtx.font = `bold ${e.size}px 'Segoe UI', sans-serif`;
+    uiCtx.textAlign = 'center';
+    uiCtx.textBaseline = 'middle';
+    uiCtx.shadowColor = e.color;
+    uiCtx.shadowBlur = 12;
+    uiCtx.fillText(e.text, e.x, e.y);
+    uiCtx.restore();
+  }
+
+  // HUD
+  uiCtx.save();
+  uiCtx.fillStyle = '#fff';
+  uiCtx.font = 'bold 30px sans-serif';
+  uiCtx.textAlign = 'left';
+  uiCtx.textBaseline = 'top';
+  uiCtx.shadowColor = 'rgba(255,159,67,0.5)';
+  uiCtx.shadowBlur = 10;
+  uiCtx.fillText(`${Math.floor(score)}`, 24, 18);
+  uiCtx.font = '13px sans-serif';
+  uiCtx.fillStyle = '#8892b0';
+  uiCtx.shadowBlur = 0;
+  uiCtx.fillText('SCORE', 24, 50);
+  uiCtx.restore();
+
+  const total = stats.perfect+stats.great+stats.good+stats.miss;
+  const acc = total > 0 ? ((stats.perfect*100+stats.great*70+stats.good*40)/(total*100)*100) : 0;
+  uiCtx.save();
+  uiCtx.fillStyle = '#ce93d8';
+  uiCtx.font = 'bold 22px sans-serif';
+  uiCtx.textAlign = 'right';
+  uiCtx.textBaseline = 'top';
+  uiCtx.shadowColor = 'rgba(206,147,216,0.4)';
+  uiCtx.shadowBlur = 8;
+  uiCtx.fillText(`${acc.toFixed(1)}%`, W-24, 20);
+  uiCtx.font = '13px sans-serif';
+  uiCtx.fillStyle = '#8892b0';
+  uiCtx.shadowBlur = 0;
+  uiCtx.fillText('ACCURACY', W-24, 46);
+  uiCtx.restore();
+
+  if (combo > 0) {
+    uiCtx.save();
+    const scale = 1 + comboPulse*0.3 + Math.min(combo*0.008, 0.2);
+    uiCtx.translate(W/2, 55);
+    uiCtx.scale(scale, scale);
+    uiCtx.fillStyle = combo>=50 ? '#ffd700' : combo>=20 ? '#ff9f43' : '#ffa502';
+    uiCtx.font = 'bold 40px sans-serif';
+    uiCtx.textAlign = 'center';
+    uiCtx.textBaseline = 'middle';
+    uiCtx.shadowColor = combo>=50 ? '#ffd700' : '#ff9f43';
+    uiCtx.shadowBlur = 20;
+    uiCtx.fillText(`${combo}`, 0, -10);
+    uiCtx.font = 'bold 16px sans-serif';
+    uiCtx.shadowBlur = 8;
+    uiCtx.fillText('COMBO', 0, 20);
+    uiCtx.restore();
+  }
+
+  const progress = Math.min(songTime/CONFIG.songDuration, 1);
+  uiCtx.fillStyle = 'rgba(255,255,255,0.08)';
+  uiCtx.fillRect(0, 0, W, 3);
+  const pgrad = uiCtx.createLinearGradient(0, 0, W*progress, 0);
+  pgrad.addColorStop(0, '#ff4757');
+  pgrad.addColorStop(0.33, '#2ed573');
+  pgrad.addColorStop(0.66, '#1e90ff');
+  pgrad.addColorStop(1, '#ffa502');
+  uiCtx.fillStyle = pgrad;
+  uiCtx.fillRect(0, 0, W*progress, 3);
+}
+
+// ========== 游戏循环 ==========
+function gameLoop() {
+  const dt = Math.min(clock.getDelta(), 0.05);
+  if (gameState === 'playing') update(dt);
+  updateCat(dt);
+  renderer.render(scene, camera);
+  renderUI();
+  requestAnimationFrame(gameLoop);
+}
+
+function update(dt) {
+  songTime = audioCtx.currentTime - musicStartTime;
+  for (const note of notes) {
+    if (note.hit || note.missed) continue;
+    note.y = CONFIG.fallStartY + (songTime - note.spawnTime) * CONFIG.noteSpeed;
+    if (songTime - note.time > CONFIG.hitWindow.miss/1000) {
+      note.missed = true; stats.miss++; combo = 0;
+      playMiss(); addHitEffect(note.lane, 'MISS', '#ef5350');
+    }
+  }
+  particles = particles.filter(p => {
+    p.x += p.vx*dt; p.y += p.vy*dt; p.vy += 180*dt;
+    p.life -= dt; p.alpha = Math.max(0, p.life/p.maxLife);
+    return p.life > 0;
+  });
+  hitEffects = hitEffects.filter(e => {
+    e.y -= 50*dt; e.life -= dt; e.alpha = Math.max(0, e.life/e.maxLife);
+    return e.life > 0;
+  });
+  for (let i = 0; i < 4; i++) laneFlash[i] = Math.max(0, laneFlash[i]-dt*3.5);
+  screenShake *= 0.85;
+  comboPulse *= 0.9;
+  if (songTime > CONFIG.songDuration) endGame();
+}
+
+// ========== 输入 ==========
+document.addEventListener('keydown', (e) => {
+  if (e.repeat) return;
+  if (e.code === 'Space') {
+    if (gameState === 'menu' || gameState === 'result') startGame();
+    return;
+  }
+  if (gameState !== 'playing') return;
+  const lane = LANE_KEYS.indexOf(e.key);
+  if (lane === -1) return;
+  e.preventDefault();
+  laneFlash[lane] = 1;
+  let bestNote = null, bestDiff = Infinity;
+  for (const note of notes) {
+    if (note.hit || note.missed || note.lane !== lane) continue;
+    const diff = Math.abs(songTime - note.time);
+    if (diff < bestDiff && diff < CONFIG.hitWindow.miss/1000) { bestDiff = diff; bestNote = note; }
+  }
+  if (bestNote) {
+    bestNote.hit = true;
+    const diffMs = bestDiff*1000;
+    let quality, points, color, move;
+    // 根据轨道方向决定猫咪动作
+    const dirMoves = ['left', 'down', 'up', 'right'];
+    move = dirMoves[lane];
+    if (diffMs < CONFIG.hitWindow.perfect) {
+      quality='perfect'; points=300; color='#00e676';
+      screenShake = 6;
+    } else if (diffMs < CONFIG.hitWindow.great) {
+      quality='great'; points=200; color='#ffeb3b';
+    } else if (diffMs < CONFIG.hitWindow.good) {
+      quality='good'; points=100; color='#42a5f5';
+    } else {
+      quality='miss'; points=0; color='#ef5350'; move='idle';
+    }
+    if (quality !== 'miss') {
+      score += points*(1+combo*0.02);
+      combo++; maxCombo = Math.max(maxCombo, combo); comboPulse = 1;
+      stats[quality]++;
+      catDoMove(move);
+      spawnParticles(getLaneX(lane), CONFIG.hitLineY, color, quality==='perfect'?25:quality==='great'?15:8);
+      addHitEffect(lane, quality.toUpperCase(), color);
+      playHit(quality);
+    }
+  }
+});
+
+function spawnParticles(x, y, color, count) {
+  for (let i = 0; i < count; i++) {
+    const angle = Math.random()*Math.PI*2;
+    const speed = 80+Math.random()*220;
+    particles.push({ x, y, vx:Math.cos(angle)*speed, vy:Math.sin(angle)*speed-60,
+      size:2+Math.random()*5, color, life:0.4+Math.random()*0.4, maxLife:0.8, alpha:1 });
+  }
+}
+function addHitEffect(lane, text, color) {
+  hitEffects.push({ x:getLaneX(lane), y:CONFIG.hitLineY-35, text, color,
+    size:text==='PERFECT'?26:text==='GREAT'?22:18, life:0.6, maxLife:0.6, alpha:1 });
+}
+
+// ========== 控制 ==========
+function startGame() {
+  initAudio();
+  gameState = 'playing';
+  score = 0; combo = 0; maxCombo = 0;
+  stats = { perfect:0, great:0, good:0, miss:0 };
+  notes = []; particles = []; hitEffects = [];
+  laneFlash = [0,0,0,0]; screenShake = 0; comboPulse = 0;
+  if (!cat) cat = createCat();
+  generateNotes();
+  startMusic();
+  document.getElementById('startScreen').classList.add('hidden');
+  document.getElementById('resultScreen').classList.add('hidden');
+}
+function endGame() {
+  gameState = 'result'; stopMusic();
+  const total = stats.perfect+stats.great+stats.good+stats.miss;
+  const acc = total > 0 ? ((stats.perfect*100+stats.great*70+stats.good*40)/(total*100)*100).toFixed(1) : '0.0';
+  let grade, label;
+  if (acc >= 95) { grade='S'; label='完美'; }
+  else if (acc >= 85) { grade='A'; label='优秀'; }
+  else if (acc >= 70) { grade='B'; label='良好'; }
+  else if (acc >= 50) { grade='C'; label='及格'; }
+  else { grade='D'; label='加油'; }
+  document.getElementById('gradeText').textContent = grade;
+  document.getElementById('gradeText').style.color =
+    grade==='S'?'#ffd700':grade==='A'?'#00e676':grade==='B'?'#42a5f5':grade==='C'?'#ffa502':'#ef5350';
+  document.getElementById('gradeLabel').textContent = label;
+  document.getElementById('rPerfect').textContent = stats.perfect;
+  document.getElementById('rGreat').textContent = stats.great;
+  document.getElementById('rGood').textContent = stats.good;
+  document.getElementById('rMiss').textContent = stats.miss;
+  document.getElementById('rCombo').textContent = maxCombo;
+  document.getElementById('rAcc').textContent = acc+'%';
+  document.getElementById('resultScreen').classList.remove('hidden');
+}
+
+// ========== 启动 ==========
+initThree();
+cat = createCat();
+document.getElementById('startBtn').addEventListener('click', startGame);
+document.getElementById('retryBtn').addEventListener('click', startGame);
+gameLoop();
+</script>
+</body>
+</html>

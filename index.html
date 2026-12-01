@@ -1,0 +1,590 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>咪来舞一下 - 猫咪节奏游戏</title>
+<style>
+* { margin:0; padding:0; box-sizing:border-box; }
+body { background:#000; font-family:'Segoe UI','Microsoft YaHei',sans-serif; overflow:hidden; user-select:none; }
+#gameCanvas { display:block; position:fixed; top:0; left:0; }
+.screen { position:fixed; top:0; left:0; width:100%; height:100%; display:flex; flex-direction:column; align-items:center; justify-content:center; z-index:20; transition:opacity 0.4s; }
+.screen.hidden { opacity:0; pointer-events:none; }
+#startScreen { background:rgba(0,0,0,0.85); }
+#startScreen h1 { font-size:52px; color:#ff9f43; text-shadow:0 0 30px rgba(255,159,67,0.6), 3px 3px 0 #e67e22; margin-bottom:6px; letter-spacing:6px; }
+#startScreen .subtitle { font-size:18px; color:#7f8fa6; margin-bottom:44px; letter-spacing:2px; }
+.start-btn { padding:18px 72px; font-size:24px; font-weight:bold; color:#fff; background:linear-gradient(135deg,#ff9f43,#ee5a24); border:none; border-radius:50px; cursor:pointer; transition:all 0.3s; box-shadow:0 4px 20px rgba(238,90,36,0.5); pointer-events:auto; letter-spacing:2px; }
+.start-btn:hover { transform:scale(1.08); box-shadow:0 6px 30px rgba(238,90,36,0.7); }
+.instructions { margin-top:32px; color:#8892b0; font-size:15px; line-height:2.2; text-align:center; }
+.instructions kbd { display:inline-block; padding:3px 12px; background:#2d3748; border:1px solid #4a5568; border-radius:6px; color:#ff9f43; font-weight:bold; margin:0 3px; font-size:16px; }
+#resultScreen { background:rgba(0,0,0,0.92); backdrop-filter:blur(10px); }
+#resultScreen h2 { font-size:38px; color:#ff9f43; margin-bottom:16px; letter-spacing:3px; }
+.result-stats { display:flex; gap:28px; margin-bottom:32px; flex-wrap:wrap; justify-content:center; }
+.stat-box { text-align:center; padding:18px 28px; background:rgba(255,255,255,0.06); border-radius:14px; border:1px solid rgba(255,255,255,0.1); min-width:100px; }
+.stat-box .label { font-size:13px; color:#8892b0; margin-bottom:6px; }
+.stat-box .value { font-size:30px; font-weight:bold; }
+.stat-box .value.perfect { color:#00e676; }
+.stat-box .value.great { color:#ffeb3b; }
+.stat-box .value.good { color:#42a5f5; }
+.stat-box .value.miss { color:#ef5350; }
+.stat-box .value.combo { color:#ff9f43; }
+.stat-box .value.acc { color:#ce93d8; }
+#resultScreen .grade { font-size:80px; font-weight:900; margin-bottom:8px; }
+#resultScreen .grade-label { font-size:16px; color:#8892b0; margin-bottom:20px; }
+</style>
+</head>
+<body>
+<canvas id="gameCanvas"></canvas>
+
+<div id="startScreen" class="screen">
+  <h1>咪来舞一下</h1>
+  <div class="subtitle">橘猫的炫舞舞台</div>
+  <button class="start-btn" id="startBtn">开始跳舞</button>
+  <div class="instructions">
+    <kbd>←</kbd> <kbd>↓</kbd> <kbd>↑</kbd> <kbd>→</kbd> 方向键跟随节奏<br>
+    猫咪踏步时按下对应方向键，越准分越高<br>
+    <kbd>Space</kbd> 开始 / 重新挑战
+  </div>
+</div>
+
+<div id="resultScreen" class="screen hidden">
+  <h2>舞蹈结束！</h2>
+  <div class="grade" id="gradeText">S</div>
+  <div class="grade-label" id="gradeLabel">完美</div>
+  <div class="result-stats">
+    <div class="stat-box"><div class="label">Perfect</div><div class="value perfect" id="rPerfect">0</div></div>
+    <div class="stat-box"><div class="label">Great</div><div class="value great" id="rGreat">0</div></div>
+    <div class="stat-box"><div class="label">Good</div><div class="value good" id="rGood">0</div></div>
+    <div class="stat-box"><div class="label">Miss</div><div class="value miss" id="rMiss">0</div></div>
+    <div class="stat-box"><div class="label">最高连击</div><div class="value combo" id="rCombo">0</div></div>
+    <div class="stat-box"><div class="label">准确率</div><div class="value acc" id="rAcc">0%</div></div>
+  </div>
+  <button class="start-btn" id="retryBtn">再来一次</button>
+</div>
+
+<script>
+// ========== 配置 ==========
+const CONFIG = {
+  lanes:4, laneWidth:80, laneGap:6,
+  noteSpeed:380, hitLineY:0,
+  hitWindow:{ perfect:55, great:110, good:170, miss:220 },
+  bpm:128, songDuration:131, fallStartY:-120,
+};
+const LANE_KEYS = ['ArrowLeft','ArrowDown','ArrowUp','ArrowRight'];
+const LANE_COLORS = ['#ff4757','#2ed573','#1e90ff','#ffa502'];
+const LANE_GLOW = ['rgba(255,71,87,0.6)','rgba(46,213,115,0.6)','rgba(30,144,255,0.6)','rgba(255,165,2,0.6)'];
+
+// 精灵图
+const SPRITE_SHEET = 'assets/cat-dance-spritesheet.png';
+const SHEET_COLS = 10, SHEET_ROWS = 8, TOTAL_FRAMES = 71;
+
+// ========== Canvas ==========
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+let W, H;
+
+function resize() {
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = W; canvas.height = H;
+  CONFIG.hitLineY = H - 140;
+}
+resize();
+window.addEventListener('resize', resize);
+
+// ========== 猫咪序列帧 ==========
+let catImg = null;
+let catFrameIndex = 0;
+let catFrameTimer = 0;
+const catFrameDuration = 0.1; // 每帧0.1秒
+
+function loadCat() {
+  catImg = new Image();
+  catImg.onload = function() { catReady = true; };
+  catImg.src = SPRITE_SHEET;
+}
+let catReady = false;
+
+// 帧组定义（基于71帧分析）
+const FRAME_GROUPS = {
+  idle:  [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15], // 点头循环
+  left:  [16,17,18,19, 37,38,39,40,41,42,43, 57,58],
+  right: [20,21,22, 25, 50, 60,61],
+  up:    [23,24, 29,30, 53,54,55, 59, 62,63],
+  down:  [37,38,39,40,41,42,43], // 下沉帧=左倾大组
+};
+let catMode = 'loop'; // 'loop' or direction key
+let catGroupIndex = 0; // 当前帧组内的索引
+let catGroupTimer = 0;
+
+function drawCatFrame() {
+  if (!catReady) return;
+  let frame;
+  if (catMode === 'loop') {
+    frame = catFrameIndex % TOTAL_FRAMES;
+  } else {
+    const group = FRAME_GROUPS[catMode];
+    if (group && group.length > 0) {
+      frame = group[catGroupIndex % group.length];
+    } else {
+      frame = catFrameIndex % TOTAL_FRAMES;
+    }
+  }
+  const col = frame % SHEET_COLS;
+  const row = Math.floor(frame / SHEET_COLS);
+  const cellW = catImg.width / SHEET_COLS;
+  const cellH = catImg.height / SHEET_ROWS;
+
+  // 猫咪占满整个画面，保持比例填充
+  const imgAspect = cellW / cellH;
+  const screenAspect = W / H;
+  let drawW, drawH, drawX, drawY;
+  if (imgAspect > screenAspect) {
+    drawH = H;
+    drawW = H * imgAspect;
+    drawX = (W - drawW) / 2;
+    drawY = 0;
+  } else {
+    drawW = W;
+    drawH = W / imgAspect;
+    drawX = 0;
+    drawY = (H - drawH) / 2;
+  }
+
+  ctx.drawImage(catImg,
+    col * cellW, row * cellH, cellW, cellH,
+    drawX, drawY, drawW, drawH
+  );
+}
+
+// ========== 游戏状态 ==========
+let gameState = 'menu';
+let notes = [], particles = [], hitEffects = [], laneFlash = [0,0,0,0];
+let score = 0, combo = 0, maxCombo = 0;
+let stats = { perfect:0, great:0, good:0, miss:0 };
+let songTime = 0, comboPulse = 0;
+
+// ========== 音频 ==========
+let audioCtx = null;
+let bgMusic = null; // 原音乐
+function initAudio() {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  if (audioCtx.state === 'suspended') audioCtx.resume();
+}
+function playHit(quality) {}
+function playMiss() {}
+function startMusic() {
+  bgMusic = new Audio('assets/cat-dance-music-full.webm');
+  bgMusic.loop = true;
+  bgMusic.play();
+  musicStartTime = audioCtx.currentTime;
+}
+function stopMusic() {
+  if (bgMusic) { bgMusic.pause(); bgMusic = null; }
+}
+
+// ========== 音符生成 ==========
+function generateNotes() {
+  notes = [];
+  const beatDur = 60 / CONFIG.bpm;
+  const totalBeats = Math.floor(CONFIG.songDuration / beatDur);
+  let beat = 4;
+  while (beat < totalBeats - 4) {
+    const numNotes = Math.random() < 0.25 ? 2 : 1;
+    const lanes = [];
+    while (lanes.length < numNotes) {
+      const lane = Math.floor(Math.random()*4);
+      if (!lanes.includes(lane)) lanes.push(lane);
+    }
+    for (const lane of lanes) {
+      notes.push({
+        lane, time: beat*beatDur,
+        spawnTime: beat*beatDur - (CONFIG.hitLineY - CONFIG.fallStartY)/CONFIG.noteSpeed,
+        hit:false, missed:false, y:CONFIG.fallStartY,
+      });
+    }
+    const progress = beat/totalBeats;
+    let interval;
+    if (progress < 0.25) interval = 2;
+    else if (progress < 0.55) interval = 1;
+    else if (progress < 0.8) interval = 0.5;
+    else interval = 1;
+    beat += interval;
+  }
+}
+
+// ========== 工具 ==========
+function getLaneX(lane) {
+  const totalW = CONFIG.lanes*CONFIG.laneWidth + (CONFIG.lanes-1)*CONFIG.laneGap;
+  const startX = (W - totalW)/2;
+  return startX + lane*(CONFIG.laneWidth+CONFIG.laneGap) + CONFIG.laneWidth/2;
+}
+function hexToRgb(hex) {
+  const r=parseInt(hex.slice(1,3),16), g=parseInt(hex.slice(3,5),16), b=parseInt(hex.slice(5,7),16);
+  return `${r},${g},${b}`;
+}
+function drawArrowShape(ctx, x, y, size, color, glow, lane) {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.shadowColor = glow; ctx.shadowBlur = 12;
+  ctx.fillStyle = color; ctx.strokeStyle = 'rgba(255,255,255,0.4)'; ctx.lineWidth = 1.5;
+  const s = size;
+  const shapes = [
+    [[-s*0.5,0],[-s*0.2,-s*0.35],[s*0.3,-s*0.35],[s*0.3,-s*0.18],[s*0.5,-s*0.18],[s*0.5,s*0.18],[s*0.3,s*0.18],[s*0.3,s*0.35],[-s*0.2,s*0.35]],
+    [[0,s*0.5],[-s*0.35,s*0.2],[-s*0.18,s*0.2],[-s*0.18,-s*0.3],[s*0.18,-s*0.3],[s*0.18,s*0.2],[s*0.35,s*0.2]],
+    [[0,-s*0.5],[-s*0.35,-s*0.2],[-s*0.18,-s*0.2],[-s*0.18,s*0.3],[s*0.18,s*0.3],[s*0.18,-s*0.2],[s*0.35,-s*0.2]],
+    [[s*0.5,0],[s*0.2,-s*0.35],[-s*0.3,-s*0.35],[-s*0.3,-s*0.18],[-s*0.5,-s*0.18],[-s*0.5,s*0.18],[-s*0.3,s*0.18],[-s*0.3,s*0.35],[s*0.2,s*0.35]],
+  ];
+  const shape = shapes[lane||0];
+  ctx.beginPath();
+  ctx.moveTo(shape[0][0], shape[0][1]);
+  for (let j=1; j<shape.length; j++) ctx.lineTo(shape[j][0], shape[j][1]);
+  ctx.closePath();
+  ctx.fill(); ctx.stroke();
+  ctx.restore();
+}
+
+// ========== 渲染 ==========
+function render() {
+  ctx.clearRect(0, 0, W, H);
+
+  // 猫咪占满画面
+  drawCatFrame();
+
+  if (gameState !== 'playing' && gameState !== 'result') return;
+
+  // 轨道（半透明叠加在猫咪上）
+  const totalW = CONFIG.lanes*CONFIG.laneWidth + (CONFIG.lanes-1)*CONFIG.laneGap;
+  const startX = (W - totalW)/2;
+
+  for (let i = 0; i < CONFIG.lanes; i++) {
+    const x = getLaneX(i) - CONFIG.laneWidth/2;
+    const grad = ctx.createLinearGradient(0, 0, 0, H);
+    grad.addColorStop(0, 'rgba(255,255,255,0.02)');
+    grad.addColorStop(0.7, 'rgba(255,255,255,0.05)');
+    grad.addColorStop(1, `rgba(${hexToRgb(LANE_COLORS[i])}, 0.08)`);
+    ctx.fillStyle = grad;
+    ctx.fillRect(x, 0, CONFIG.laneWidth, H);
+    ctx.strokeStyle = `rgba(${hexToRgb(LANE_COLORS[i])}, 0.15)`;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(x, 0, CONFIG.laneWidth, H);
+    if (laneFlash[i] > 0) {
+      const fg = ctx.createLinearGradient(0, CONFIG.hitLineY-120, 0, CONFIG.hitLineY+60);
+      fg.addColorStop(0, 'rgba(255,255,255,0)');
+      fg.addColorStop(1, `rgba(${hexToRgb(LANE_COLORS[i])}, ${laneFlash[i]*0.35})`);
+      ctx.fillStyle = fg;
+      ctx.fillRect(x, CONFIG.hitLineY-120, CONFIG.laneWidth, 180);
+    }
+  }
+
+  // 音符
+  for (const note of notes) {
+    if (note.hit || note.missed) continue;
+    if (note.y < -60 || note.y > H+60) continue;
+    const x = getLaneX(note.lane), y = note.y;
+    const color = LANE_COLORS[note.lane];
+    const trailGrad = ctx.createLinearGradient(0, y-50, 0, y);
+    trailGrad.addColorStop(0, `rgba(${hexToRgb(color)}, 0)`);
+    trailGrad.addColorStop(1, `rgba(${hexToRgb(color)}, 0.25)`);
+    ctx.fillStyle = trailGrad;
+    ctx.fillRect(x-28, y-50, 56, 50);
+    drawArrowShape(ctx, x, y, 22, color, LANE_GLOW[note.lane], note.lane);
+    ctx.save();
+    ctx.globalAlpha = 0.3;
+    ctx.fillStyle = '#fff';
+    ctx.beginPath();
+    ctx.ellipse(x-5, y-8, 8, 4, 0, 0, Math.PI*2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // 判定线
+  const y = CONFIG.hitLineY;
+  const lineGrad = ctx.createLinearGradient(startX, 0, startX+totalW, 0);
+  lineGrad.addColorStop(0, 'rgba(255,255,255,0.1)');
+  lineGrad.addColorStop(0.5, 'rgba(255,255,255,0.4)');
+  lineGrad.addColorStop(1, 'rgba(255,255,255,0.1)');
+  ctx.strokeStyle = lineGrad;
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(startX, y); ctx.lineTo(startX+totalW, y);
+  ctx.stroke();
+
+  for (let i = 0; i < CONFIG.lanes; i++) {
+    const x = getLaneX(i);
+    const flash = laneFlash[i];
+    if (flash > 0) {
+      ctx.save();
+      ctx.shadowColor = LANE_COLORS[i];
+      ctx.shadowBlur = 20*flash;
+      ctx.strokeStyle = `rgba(${hexToRgb(LANE_COLORS[i])}, ${flash*0.6})`;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(x, y, 30+flash*8, 0, Math.PI*2);
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.strokeStyle = `rgba(${hexToRgb(LANE_COLORS[i])}, ${0.5+flash*0.5})`;
+    ctx.lineWidth = 2.5;
+    ctx.beginPath();
+    ctx.arc(x, y, 26, 0, Math.PI*2);
+    ctx.stroke();
+    ctx.save();
+    ctx.globalAlpha = 0.25+flash*0.5;
+    drawArrowShape(ctx, x, y, 16, LANE_COLORS[i], LANE_GLOW[i], i);
+    ctx.restore();
+  }
+
+  // 粒子
+  for (const p of particles) {
+    ctx.save();
+    ctx.globalAlpha = p.alpha;
+    ctx.shadowColor = p.color; ctx.shadowBlur = 8;
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.size, 0, Math.PI*2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // 击中文字
+  for (const e of hitEffects) {
+    ctx.save();
+    ctx.globalAlpha = e.alpha;
+    ctx.fillStyle = e.color;
+    ctx.font = `bold ${e.size}px 'Segoe UI', sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.shadowColor = e.color; ctx.shadowBlur = 12;
+    ctx.fillText(e.text, e.x, e.y);
+    ctx.restore();
+  }
+
+  // HUD
+  ctx.save();
+  ctx.fillStyle = '#fff';
+  ctx.font = 'bold 30px sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'top';
+  ctx.shadowColor = 'rgba(255,159,67,0.5)';
+  ctx.shadowBlur = 10;
+  ctx.fillText(`${Math.floor(score)}`, 24, 18);
+  ctx.font = '13px sans-serif';
+  ctx.fillStyle = '#8892b0';
+  ctx.shadowBlur = 0;
+  ctx.fillText('SCORE', 24, 50);
+  ctx.restore();
+
+  const total = stats.perfect+stats.great+stats.good+stats.miss;
+  const acc = total > 0 ? ((stats.perfect*100+stats.great*70+stats.good*40)/(total*100)*100) : 0;
+  ctx.save();
+  ctx.fillStyle = '#ce93d8';
+  ctx.font = 'bold 22px sans-serif';
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'top';
+  ctx.shadowColor = 'rgba(206,147,216,0.4)';
+  ctx.shadowBlur = 8;
+  ctx.fillText(`${acc.toFixed(1)}%`, W-24, 20);
+  ctx.font = '13px sans-serif';
+  ctx.fillStyle = '#8892b0';
+  ctx.shadowBlur = 0;
+  ctx.fillText('ACCURACY', W-24, 46);
+  ctx.restore();
+
+  if (combo > 0) {
+    ctx.save();
+    const scale = 1 + comboPulse*0.3 + Math.min(combo*0.008, 0.2);
+    ctx.translate(W/2, 55);
+    ctx.scale(scale, scale);
+    ctx.fillStyle = combo>=50 ? '#ffd700' : combo>=20 ? '#ff9f43' : '#ffa502';
+    ctx.font = 'bold 40px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.shadowColor = combo>=50 ? '#ffd700' : '#ff9f43';
+    ctx.shadowBlur = 20;
+    ctx.fillText(`${combo}`, 0, -10);
+    ctx.font = 'bold 16px sans-serif';
+    ctx.shadowBlur = 8;
+    ctx.fillText('COMBO', 0, 20);
+    ctx.restore();
+  }
+
+  const progress = Math.min(songTime/CONFIG.songDuration, 1);
+  ctx.fillStyle = 'rgba(255,255,255,0.08)';
+  ctx.fillRect(0, 0, W, 3);
+  const pgrad = ctx.createLinearGradient(0, 0, W*progress, 0);
+  pgrad.addColorStop(0, '#ff4757');
+  pgrad.addColorStop(0.33, '#2ed573');
+  pgrad.addColorStop(0.66, '#1e90ff');
+  pgrad.addColorStop(1, '#ffa502');
+  ctx.fillStyle = pgrad;
+  ctx.fillRect(0, 0, W*progress, 3);
+}
+
+// ========== 游戏循环 ==========
+let lastFrameTime = 0;
+function gameLoop(ts) {
+  const dt = Math.min((ts - lastFrameTime) / 1000, 0.05);
+  lastFrameTime = ts;
+
+  // 猫咪帧推进
+  catFrameTimer += dt;
+  while (catFrameTimer >= catFrameDuration) {
+    catFrameTimer -= catFrameDuration;
+    if (catMode === 'loop') {
+      catFrameIndex = (catFrameIndex + 1) % TOTAL_FRAMES;
+    } else {
+      const group = FRAME_GROUPS[catMode];
+      if (group && group.length > 0) {
+        catGroupIndex++;
+        // 帧组播完回到loop
+        if (catGroupIndex >= group.length) {
+          catMode = 'loop';
+          catGroupIndex = 0;
+        }
+      }
+    }
+  }
+
+  if (gameState === 'playing') update(dt);
+  render();
+  requestAnimationFrame(gameLoop);
+}
+
+function update(dt) {
+  songTime = bgMusic ? bgMusic.currentTime : 0;
+  for (const note of notes) {
+    if (note.hit || note.missed) continue;
+    note.y = CONFIG.fallStartY + (songTime - note.spawnTime) * CONFIG.noteSpeed;
+    if (songTime - note.time > CONFIG.hitWindow.miss/1000) {
+      note.missed = true; stats.miss++; combo = 0;
+      playMiss(); addHitEffect(note.lane, 'MISS', '#ef5350');
+      // 没按到，猫咪回idle静止
+      catMode = 'idle'; catGroupIndex = 0;
+    }
+  }
+  particles = particles.filter(p => {
+    p.x += p.vx*dt; p.y += p.vy*dt; p.vy += 180*dt;
+    p.life -= dt; p.alpha = Math.max(0, p.life/p.maxLife);
+    return p.life > 0;
+  });
+  hitEffects = hitEffects.filter(e => {
+    e.y -= 50*dt; e.life -= dt; e.alpha = Math.max(0, e.life/e.maxLife);
+    return e.life > 0;
+  });
+  for (let i = 0; i < 4; i++) laneFlash[i] = Math.max(0, laneFlash[i]-dt*3.5);
+  comboPulse *= 0.9;
+  if (songTime > CONFIG.songDuration) endGame();
+}
+
+// ========== 输入 ==========
+document.addEventListener('keydown', (e) => {
+  if (e.repeat) return;
+  if (e.code === 'Space') {
+    if (gameState === 'menu' || gameState === 'result') startGame();
+    return;
+  }
+  if (gameState !== 'playing') return;
+  const lane = LANE_KEYS.indexOf(e.key);
+  if (lane === -1) return;
+  e.preventDefault();
+  laneFlash[lane] = 1;
+
+  let bestNote = null, bestDiff = Infinity;
+  for (const note of notes) {
+    if (note.hit || note.missed || note.lane !== lane) continue;
+    const diff = Math.abs(songTime - note.time);
+    if (diff < bestDiff && diff < CONFIG.hitWindow.miss/1000) { bestDiff = diff; bestNote = note; }
+  }
+  if (bestNote) {
+    bestNote.hit = true;
+    const diffMs = bestDiff*1000;
+    let quality, points, color;
+    if (diffMs < CONFIG.hitWindow.perfect) {
+      quality='perfect'; points=300; color='#00e676';
+    } else if (diffMs < CONFIG.hitWindow.great) {
+      quality='great'; points=200; color='#ffeb3b';
+    } else if (diffMs < CONFIG.hitWindow.good) {
+      quality='good'; points=100; color='#42a5f5';
+    } else {
+      quality='miss'; points=0; color='#ef5350';
+    }
+    if (quality !== 'miss') {
+      score += points*(1+combo*0.02);
+      combo++; maxCombo = Math.max(maxCombo, combo); comboPulse = 1;
+      stats[quality]++;
+      // 切换猫咪帧组
+      const dirMoves = ['right', 'down', 'left', 'up'];
+      catMode = dirMoves[lane];
+      catGroupIndex = 0;
+      catGroupTimer = 0;
+      spawnParticles(getLaneX(lane), CONFIG.hitLineY, color, quality==='perfect'?25:quality==='great'?15:8);
+      addHitEffect(lane, quality.toUpperCase(), color);
+      playHit(quality);
+    } else {
+      // 按到了但时机不对，猫咪回idle
+      catMode = 'idle'; catGroupIndex = 0;
+    }
+  } else {
+    // 按错键/没按到，猫咪回idle
+    catMode = 'idle'; catGroupIndex = 0;
+  }
+});
+
+function spawnParticles(x, y, color, count) {
+  for (let i = 0; i < count; i++) {
+    const angle = Math.random()*Math.PI*2;
+    const speed = 80+Math.random()*220;
+    particles.push({ x, y, vx:Math.cos(angle)*speed, vy:Math.sin(angle)*speed-60,
+      size:2+Math.random()*5, color, life:0.4+Math.random()*0.4, maxLife:0.8, alpha:1 });
+  }
+}
+function addHitEffect(lane, text, color) {
+  hitEffects.push({ x:getLaneX(lane), y:CONFIG.hitLineY-35, text, color,
+    size:text==='PERFECT'?26:text==='GREAT'?22:18, life:0.6, maxLife:0.6, alpha:1 });
+}
+
+// ========== 控制 ==========
+function startGame() {
+  initAudio();
+  gameState = 'playing';
+  score = 0; combo = 0; maxCombo = 0;
+  stats = { perfect:0, great:0, good:0, miss:0 };
+  notes = []; particles = []; hitEffects = [];
+  laneFlash = [0,0,0,0]; comboPulse = 0;
+  catFrameIndex = 0; catFrameTimer = 0; catMode = 'loop'; catGroupIndex = 0;
+  generateNotes();
+  startMusic();
+  document.getElementById('startScreen').classList.add('hidden');
+  document.getElementById('resultScreen').classList.add('hidden');
+}
+function endGame() {
+  gameState = 'result'; stopMusic();
+  const total = stats.perfect+stats.great+stats.good+stats.miss;
+  const acc = total > 0 ? ((stats.perfect*100+stats.great*70+stats.good*40)/(total*100)*100).toFixed(1) : '0.0';
+  let grade, label;
+  if (acc >= 95) { grade='S'; label='完美'; }
+  else if (acc >= 85) { grade='A'; label='优秀'; }
+  else if (acc >= 70) { grade='B'; label='良好'; }
+  else if (acc >= 50) { grade='C'; label='及格'; }
+  else { grade='D'; label='加油'; }
+  document.getElementById('gradeText').textContent = grade;
+  document.getElementById('gradeText').style.color =
+    grade==='S'?'#ffd700':grade==='A'?'#00e676':grade==='B'?'#42a5f5':grade==='C'?'#ffa502':'#ef5350';
+  document.getElementById('gradeLabel').textContent = label;
+  document.getElementById('rPerfect').textContent = stats.perfect;
+  document.getElementById('rGreat').textContent = stats.great;
+  document.getElementById('rGood').textContent = stats.good;
+  document.getElementById('rMiss').textContent = stats.miss;
+  document.getElementById('rCombo').textContent = maxCombo;
+  document.getElementById('rAcc').textContent = acc+'%';
+  document.getElementById('resultScreen').classList.remove('hidden');
+}
+
+// ========== 启动 ==========
+loadCat();
+document.getElementById('startBtn').addEventListener('click', startGame);
+document.getElementById('retryBtn').addEventListener('click', startGame);
+requestAnimationFrame(gameLoop);
+</script>
+</body>
+</html>
